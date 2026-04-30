@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sistem InfoBencana Bomba - Dashboard Bersepadu</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+        import { getDatabase, ref, set, onValue, push, remove, update } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+
+        // Konfigurasi Firebase
+        const firebaseConfig = {
+            databaseURL: "https://bncana-default-rtdb.asia-southeast1.firebasedatabase.app/"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const db = getDatabase(app);
+
+        // Global Variables
+        let currentEditId = null;
+
+        // --- PENGAMBILAN DATA REALTIME ---
+
+        // Memuatkan data logistik
+        onValue(ref(db, 'operasi/logistik'), (snapshot) => {
+            const data = snapshot.val();
+            if (data) {
+                for (let key in data) {
+                    if(document.getElementById('l_' + key)) {
+                        document.getElementById('l_' + key).innerText = data[key];
+                    }
+                }
+            }
+        });
+
+        // Memuatkan data mangsa keseluruhan
+        onValue(ref(db, 'operasi/mangsa_pecahan'), (snapshot) => {
+            const data = snapshot.val();
+            if (data) {
+                for (let key in data) {
+                    if(document.getElementById('p_' + key)) {
+                        document.getElementById('p_' + key).innerText = data[key];
+                    }
+                }
+            }
+        });
+
+        // Memuatkan senarai PPS dengan butang Edit/Padam
+        onValue(ref(db, 'operasi/pps_list'), (snapshot) => {
+            const data = snapshot.val();
+            const table = document.getElementById('ppsTableBody');
+            table.innerHTML = ""; 
+            window.ppsMarkers = []; 
+            
+            let count = 0;
+            let totalMangsa = 0;
+
+            if (data) {
+                for (let id in data) {
+                    const p = data[id];
+                    const row = `<tr>
+                        <td class="name-col">🏠 ${p.name.toUpperCase()}</td>
+                        <td>${p.buka}</td>
+                        <td>${p.cap}</td>
+                        <td>${p.wel || 0}</td><td>${p.wep || 0}</td><td>${p.oku || 0}</td> 
+                        <td>${p.ld || 0}</td>
+                        <td>${p.pd || 0}</td>
+                        <td>${p.kl || 0}</td>
+                        <td>${p.kp || 0}</td>
+                        <td>${p.bl || 0}</td><td>${p.bp || 0}</td>
+                        <td id="adminActions_${id}" class="hidden">
+                            <div class="flex gap-1 justify-center">
+                                <button onclick="window.editPPS('${id}')" class="bg-blue-600 text-white px-2 py-1 rounded text-[10px]"><i class="fa-solid fa-pen"></i></button>
+                                <button onclick="window.deletePPS('${id}')" class="bg-red-600 text-white px-2 py-1 rounded text-[10px]"><i class="fa-solid fa-trash"></i></button>
+                            </div>
+                        </td>
+                    </tr>`;
+                    table.innerHTML += row;
+                    window.ppsMarkers.push({...p, id: id});
+                    totalMangsa += parseInt(p.mangsa || 0);
+                    count++;
+                }
+            }
+            document.getElementById('disp_totalPPS').innerText = count;
+            document.getElementById('disp_totalMangsa').innerText = totalMangsa;
+            window.renderMap();
+            window.toggleAdminUI(); // Refresh visibility
+        });
+
+        // --- FUNGSI OPERASI DATA ---
+
+        window.prosesKemaskini = function() {
+            // 1. Simpan Logistik
+            const logistikData = {};
+            ['anggota', 'frt', 'lfrt', 'hilux', 'lori3', 'lori5', 'botA', 'botF'].forEach(id => {
+                let val = document.getElementById('upd_' + id).value;
+                logistikData[id] = val || document.getElementById('l_' + id).innerText;
+            });
+            update(ref(db, 'operasi/logistik'), logistikData);
+
+            // 2. Simpan Pecahan Mangsa (Keseluruhan)
+            const mangsaData = {};
+            ['ld', 'pd', 'kl', 'kp', 'by', 'we'].forEach(id => {
+                let val = document.getElementById('admin_ld').value; // Contoh rujukan input
+                mangsaData[id] = val || 0;
+            });
+            update(ref(db, 'operasi/mangsa_pecahan'), mangsaData);
+
+            // 3. Tambah/Edit PPS
+            const ppsObj = {
+                name: document.getElementById('admin_ppsName').value,
+                lokasi: document.getElementById('admin_lokasi').value,
+                cap: document.getElementById('admin_kapasiti').value,
+                mangsa: document.getElementById('admin_totalMangsa').value,
+                ld: document.getElementById('admin_ld').value || 0,
+                pd: document.getElementById('admin_pd').value || 0,
+                kl: document.getElementById('admin_kl').value || 0,
+                kp: document.getElementById('admin_kp').value || 0,
+                lat: parseFloat(document.getElementById('admin_lat').value),
+                lng: parseFloat(document.getElementById('admin_lng').value)
+            };
+
+            if(ppsObj.name && ppsObj.lat && ppsObj.lng) {
+                if(currentEditId) {
+                    update(ref(db, `operasi/pps_list/${currentEditId}`), ppsObj);
+                    alert("PPS " + ppsObj.name + " dikemaskini!");
+                    currentEditId = null;
+                } else {
+                    const now = new Date();
+                    ppsObj.buka = now.getDate() + " Apr";
+                    push(ref(db, 'operasi/pps_list'), ppsObj);
+                    alert("PPS " + ppsObj.name + " ditambah!");
+                }
+                resetAdminForm();
+            } else {
+                alert("Data Logistik & Pecahan Mangsa dikemaskini.");
+            }
+        };
+
+        window.deletePPS = function(id) {
+            if(confirm("Padam PPS ini?")) {
+                remove(ref(db, `operasi/pps_list/${id}`));
+            }
+        };
+
+        window.editPPS = function(id) {
+            onValue(ref(db, `operasi/pps_list/${id}`), (snapshot) => {
+                const data = snapshot.val();
+                if(data) {
+                    document.getElementById('admin_ppsName').value = data.name;
+                    document.getElementById('admin_lokasi').value = data.lokasi;
+                    document.getElementById('admin_kapasiti').value = data.cap;
+                    document.getElementById('admin_totalMangsa').value = data.mangsa;
+                    document.getElementById('admin_ld').value = data.ld;
+                    document.getElementById('admin_pd').value = data.pd;
+                    document.getElementById('admin_kl').value = data.kl;
+                    document.getElementById('admin_kp').value = data.kp;
+                    document.getElementById('admin_lat').value = data.lat;
+                    document.getElementById('admin_lng').value = data.lng;
+                    currentEditId = id;
+                    document.getElementById('adminPanel').scrollIntoView();
+                }
+            }, { onlyOnce: true });
+        };
+
+        function resetAdminForm() {
+            document.querySelectorAll('#adminPanel input').forEach(i => i.value = "");
+            currentEditId = null;
+        }
+    </script>
+
+    <style>
+        :root {
+            --bomba-red: #cc0000;
+            --bomba-yellow: #ffcc00;
+            --bg-color: #0b0b0b;
+            --card-bg: #1a1a1a;
+            --border-color: #333333;
+            --text-main: #ffffff;
+            --text-dim: #aaaaaa;
+        }
+        body { background-color: var(--bg-color); color: var(--text-main); font-family: 'Inter', sans-serif; margin: 0; padding: 20px; }
+        .card-bg { background-color: var(--card-bg); border: 1px solid var(--border-color); border-radius: 8px; padding: 20px; }
+        
+        #adminPanel { display: none; background-color: #222; border: 2px solid var(--bomba-red); padding: 25px; margin-bottom: 20px; border-radius: 8px; }
+        .input-style { background-color: #000; border: 1px solid #444; color: white; padding: 8px; border-radius: 4px; width: 100%; }
+        
+        #map { height: 450px; width: 100%; border-radius: 8px; border: 1px solid var(--border-color); }
+        
+        table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+        th { background-color: #222; color: var(--bomba-yellow); padding: 12px 8px; border: 1px solid var(--border-color); text-transform: uppercase; }
+        td { padding: 10px 8px; text-align: center; border: 1px solid var(--border-color); }
+        .name-col { text-align: left; color: #ff4444; font-weight: bold; }
+        
+        #digital-clock { font-size: 4.5rem; font-weight: bold; color: var(--bomba-yellow); text-shadow: 0 0 20px rgba(255, 204, 0, 0.4); line-height: 1; }
+        #digital-date { font-size: 1.5rem; color: #ffffff; font-weight: 500; }
+        
+        .btn-bomba { background-color: var(--bomba-red); color: white; font-weight: bold; padding: 10px 20px; border-radius: 5px; transition: 0.3s; cursor: pointer; }
+        .btn-bomba:hover { background-color: #ff0000; box-shadow: 0 0 15px rgba(204, 0, 0, 0.5); }
+
+        .ticker-container { background: #300; border-y: 1px solid var(--bomba-yellow); overflow: hidden; white-space: nowrap; padding: 10px 0; margin-bottom: 20px; }
+        .ticker-text { display: inline-block; animation: ticker 30s linear infinite; color: var(--bomba-yellow); font-weight: bold; font-size: 1.1rem; }
+        @keyframes ticker { 0% { transform: translateX(100%); } 100% { transform: translateX(-100%); } }
+    </style>
+</head>
+<body>
+
+    <div class="flex justify-between items-start mb-6 border-b-2 border-red-700 pb-4">
+        <div class="flex items-center gap-4">
+            <img src="https://upload.wikimedia.org/wikipedia/commons/3/3b/Logo_of_the_Malaysian_Fire_and_Rescue_Department.svg" alt="Logo Bomba" class="h-24">
+            <div>
+                <h1 class="text-4xl font-black tracking-tighter text-white">INFO BENCANA <span class="text-red-600">BOMBA</span></h1>
+                <p class="text-yellow-500 font-bold tracking-widest uppercase">Balai Bomba Dan Penyelamat Kamunting</p>
+            </div>
+        </div>
+        <div class="text-right">
+            <div id="digital-clock">00:00:00</div>
+            <div id="digital-date">MEMUATKAN TARIKH...</div>
+            <button id="loginBtn" onclick="promptLogin()" class="mt-2 text-xs bg-gray-800 text-gray-400 px-3 py-1 rounded hover:text-white">Admin Login</button>
+            <button id="logoutBtn" onclick="logout()" class="hidden mt-2 text-xs bg-red-900 text-white px-3 py-1 rounded">Logout</button>
+        </div>
+    </div>
+
+    <div class="ticker-container">
+        <div class="ticker-text" id="ticker-content">
+            Ketua Balai: PPgB Muhammad Syamil 013-4992394 | Pegawai Operasi: PBK I Mohd Mustafa Kamal 011-24079691 | No. Telefon BBP Kamunting: 05-8912322
+        </div>
+    </div>
+
+    <div id="adminPanel">
+        <h2 class="text-yellow-500 font-bold mb-4 text-xl border-b border-yellow-900 pb-2"><i class="fa-solid fa-user-shield"></i> PANEL KEMASKINI OPERASI</h2>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <div class="space-y-3">
+                <h3 class="text-red-500 font-bold text-sm">MAKLUMAT PPS & MANGSA</h3>
+                <input type="text" id="admin_ppsName" placeholder="Nama PPS" class="input-style">
+                <input type="text" id="admin_lokasi" placeholder="Lokasi (Daerah/Mukim)" class="input-style">
+                <div class="grid grid-cols-2 gap-2">
+                    <input type="number" id="admin_kapasiti" placeholder="Kapasiti" class="input-style">
+                    <input type="number" id="admin_totalMangsa" placeholder="Jumlah Mangsa" class="input-style">
+                </div>
+                <div class="grid grid-cols-2 gap-2 text-xs">
+                    <input type="number" id="admin_ld" placeholder="Lelaki D" class="input-style">
+                    <input type="number" id="admin_pd" placeholder="Wanita D" class="input-style">
+                    <input type="number" id="admin_kl" placeholder="Kanak L" class="input-style">
+                    <input type="number" id="admin_kp" placeholder="Kanak P" class="input-style">
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                    <input type="text" id="admin_lat" placeholder="Lat" class="input-style">
+                    <input type="text" id="admin_lng" placeholder="Lng" class="input-style">
+                </div>
+            </div>
+
+            <div class="space-y-3">
+                <h3 class="text-red-500 font-bold text-sm">LOGISTIK & KEANGGOTAAN</h3>
+                <div class="grid grid-cols-2 gap-4">
+                    <div class="text-xs">Anggota <input type="number" id="upd_anggota" class="input-style mt-1"></div>
+                    <div class="text-xs">FRT <input type="number" id="upd_frt" class="input-style mt-1"></div>
+                    <div class="text-xs">LFRT <input type="number" id="upd_lfrt" class="input-style mt-1"></div>
+                    <div class="text-xs">Hilux <input type="number" id="upd_hilux" class="input-style mt-1"></div>
+                    <div class="text-xs">Lori 3T <input type="number" id="upd_lori3" class="input-style mt-1"></div>
+                    <div class="text-xs">Lori 5T <input type="number" id="upd_lori5" class="input-style mt-1"></div>
+                    <div class="text-xs">Bot Alu <input type="number" id="upd_botA" class="input-style mt-1"></div>
+                    <div class="text-xs">Bot Fiber <input type="number" id="upd_botF" class="input-style mt-1"></div>
+                </div>
+            </div>
+
+            <div class="flex flex-col justify-end">
+                <button onclick="window.prosesKemaskini()" class="btn-bomba w-full h-16 text-xl uppercase">Sahkan Kemaskini</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="grid grid-cols-12 gap-4 mb-6">
+        <div class="col-span-3 card-bg flex flex-col justify-center items-center text-center border-l-8 border-red-600">
+            <i class="fa-solid fa-house-fire text-5xl text-red-500 mb-2"></i>
+            <p class="text-lg text-dim uppercase">PPS Aktif</p>
+            <h2 id="disp_totalPPS" class="text-6xl font-black text-white">0</h2>
+            <div class="grid grid-cols-1 w-full mt-4 border-t border-gray-800 pt-4">
+                <div><p class="text-xs text-dim uppercase">Jumlah Mangsa</p><p id="disp_totalMangsa" class="text-2xl font-bold text-yellow-500">0</p></div>
+            </div>
+        </div>
+
+        <div class="col-span-6 card-bg">
+            <h3 class="text-sm font-bold mb-4 uppercase text-yellow-500">Kategori Mangsa</h3>
+            <div class="grid grid-cols-4 gap-4">
+                <div class="text-center p-2 bg-black/40 rounded"><p class="text-[10px] text-dim">Lelaki D</p><p id="p_ld" class="text-lg font-bold">0</p></div>
+                <div class="text-center p-2 bg-black/40 rounded"><p class="text-[10px] text-dim">Wanita D</p><p id="p_pd" class="text-lg font-bold">0</p></div>
+                <div class="text-center p-2 bg-black/40 rounded"><p class="text-[10px] text-dim">Kanak L</p><p id="p_kl" class="text-lg font-bold">0</p></div>
+                <div class="text-center p-2 bg-black/40 rounded"><p class="text-[10px] text-dim">Kanak P</p><p id="p_kp" class="text-lg font-bold">0</p></div>
+            </div>
+        </div>
+
+        <div class="col-span-3 card-bg">
+            <h3 class="text-sm font-bold mb-4 uppercase text-yellow-500">Kekuatan Logistik</h3>
+            <div class="grid grid-cols-2 gap-2 text-[11px]">
+                <div class="bg-gray-900 p-1 rounded">Anggota: <b id="l_anggota">0</b></div>
+                <div class="bg-gray-900 p-1 rounded">FRT: <b id="l_frt">0</b></div>
+                <div class="bg-gray-900 p-1 rounded">LFRT: <b id="l_lfrt">0</b></div>
+                <div class="bg-gray-900 p-1 rounded">Hilux: <b id="l_hilux">0</b></div>
+                <div class="bg-gray-900 p-1 rounded">Lori 3T: <b id="l_lori3">0</b></div>
+                <div class="bg-gray-900 p-1 rounded">Lori 5T: <b id="l_lori5">0</b></div>
+                <div class="bg-gray-900 p-1 rounded">B.Alu: <b id="l_botA">0</b></div>
+                <div class="bg-gray-900 p-1 rounded">B.Fiber: <b id="l_botF">0</b></div>
+            </div>
+        </div>
+    </div>
+
+    <div class="grid grid-cols-12 gap-4">
+        <div class="col-span-7 card-bg">
+            <div id="map"></div>
+        </div>
+        <div class="col-span-5 card-bg overflow-x-auto">
+            <table id="ppsTable">
+                <thead>
+                    <tr>
+                        <th>PPS</th><th>Buka</th><th>Kapasiti</th><th>WE(L)</th><th>WE(P)</th><th>OKU</th><th>LD</th><th>PD</th><th>KL</th><th>KP</th><th>BL</th><th>BP</th><th id="thAdmin" class="hidden">Aksi</th>
+                    </tr>
+                </thead>
+                <tbody id="ppsTableBody"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        function updateClock() {
+            const now = new Date();
+            document.getElementById('digital-clock').textContent = now.toLocaleTimeString('en-GB', { hour12: false });
+            document.getElementById('digital-date').textContent = now.toLocaleDateString('ms-MY', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).toUpperCase();
+        }
+        setInterval(updateClock, 1000);
+        updateClock();
+
+        var map = L.map('map').setView([4.85, 100.73], 10);
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png').addTo(map);
+        window.ppsMarkers = [];
+
+        window.renderMap = function() {
+            map.eachLayer((layer) => { if (layer instanceof L.Marker) map.removeLayer(layer); });
+            window.ppsMarkers.forEach(p => {
+                L.marker([p.lat, p.lng]).addTo(map)
+                    .bindPopup(`<b style="color:red">${p.name.toUpperCase()}</b><br>Mangsa: ${p.mangsa}`);
+            });
+        }
+
+        window.toggleAdminUI = function() {
+            const isAdmin = document.getElementById('adminPanel').style.display === 'block';
+            document.getElementById('thAdmin').classList.toggle('hidden', !isAdmin);
+            document.querySelectorAll('[id^="adminActions_"]').forEach(el => el.classList.toggle('hidden', !isAdmin));
+        }
+
+        function promptLogin() {
+            if (prompt("Masukkan Kata Laluan Admin:") === "bomba123") {
+                document.getElementById('adminPanel').style.display = 'block';
+                document.getElementById('loginBtn').classList.add('hidden');
+                document.getElementById('logoutBtn').classList.remove('hidden');
+                window.toggleAdminUI();
+            }
+        }
+
+        function logout() {
+            document.getElementById('adminPanel').style.display = 'none';
+            document.getElementById('loginBtn').classList.remove('hidden');
+            document.getElementById('logoutBtn').classList.add('hidden');
+            window.toggleAdminUI();
+        }
+    </script>
+</body>
+</html>
